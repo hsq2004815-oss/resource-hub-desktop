@@ -144,7 +144,8 @@ class _HomePageState extends State<HomePage> {
   String _query = '';
   String _categoryFilter = kAllCategories;
   bool _favoritesOnly = false;
-  ResourceLayout _layout = ResourceLayout.list;
+  /// Phase 37: grid by default; the last choice is saved in settings.
+  ResourceLayout _layout = ResourceLayout.grid;
 
   /// Right-hand details panel (Phase 9): opened by a completed row click,
   /// non-modal, width is remembered for the session.
@@ -186,6 +187,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _layout = widget.settings.viewLayout == 'list'
+        ? ResourceLayout.list
+        : ResourceLayout.grid;
     _hotkey = widget.hotkey;
     // The backend owns the global hotkey; a press arrives as an event and the
     // window toggle happens here so the search box can take focus afterwards.
@@ -2170,6 +2174,7 @@ class _HomePageState extends State<HomePage> {
                                   onCopyText: _copyText,
                                 ),
                               ),
+                        loadChildren: _repo.listChildren,
                         mode: _mode,
                     items: visible,
                     allItems: _current,
@@ -2182,8 +2187,14 @@ class _HomePageState extends State<HomePage> {
                     favoritesOnly: _favoritesOnly,
                     scrollController: _listScroll,
                     layout: _layout,
-                    onLayoutChanged: (ResourceLayout value) =>
-                        setState(() => _layout = value),
+                    onLayoutChanged: (ResourceLayout value) {
+                      setState(() => _layout = value);
+                      unawaited(
+                        widget.onSettingsChanged(
+                          widget.settings.copyWith(viewLayout: value.name),
+                        ),
+                      );
+                    },
                     onModeChanged: _handleModeChanged,
                     onAdd: () => _openEditor(),
                     onSelected: (ResourceItem item) =>

@@ -674,10 +674,18 @@ List<String> folderIds(FakeApi api) =>
 
 /// Minimal app shell around [HomePage] so tests control language and theme.
 class Harness extends StatefulWidget {
-  const Harness({super.key, required this.api, this.onSettingsChanged});
+  const Harness({
+    super.key,
+    required this.api,
+    this.onSettingsChanged,
+    this.viewLayout = 'grid',
+  });
 
   final ResourceApi api;
   final Future<void> Function(AppSettings settings)? onSettingsChanged;
+
+  /// Phase 37: the product default is the grid; list-specific tests opt out.
+  final String viewLayout;
 
   @override
   State<Harness> createState() => _HarnessState();
@@ -686,7 +694,7 @@ class Harness extends StatefulWidget {
 class _HarnessState extends State<Harness> {
   AppLanguage _language = AppLanguage.zh;
   ThemeMode _themeMode = ThemeMode.light;
-  AppSettings _settings = const AppSettings();
+  late AppSettings _settings = AppSettings(viewLayout: widget.viewLayout);
 
   @override
   Widget build(BuildContext context) {
@@ -728,6 +736,7 @@ Future<void> pumpApp(
   FakeApi? api,
   Future<void> Function(AppSettings settings)? onSettingsChanged,
   Future<Object?> Function(MethodCall call)? shellHandler,
+  String viewLayout = 'grid',
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -752,6 +761,7 @@ Future<void> pumpApp(
   await tester.pumpWidget(Harness(
     api: api ?? FakeApi(),
     onSettingsChanged: onSettingsChanged,
+    viewLayout: viewLayout,
   ));
   await tester.pumpAndSettle();
 }
@@ -853,7 +863,7 @@ void main() {
 
   testWidgets('data sentinels never leak into the UI',
       (WidgetTester tester) async {
-    await pumpApp(tester);
+    await pumpApp(tester, viewLayout: 'list');
     expect(find.textContaining('__uncategorized__'), findsNothing);
     expect(find.textContaining('__all__'), findsNothing);
     expect(find.text('未分类'), findsWidgets);
@@ -894,7 +904,7 @@ void main() {
 
   testWidgets('English headers render without layout exceptions',
       (WidgetTester tester) async {
-    await pumpApp(tester, size: const Size(1180, 760));
+    await pumpApp(tester, size: const Size(1180, 760), viewLayout: 'list');
     await switchLanguage(tester, 'English');
 
     expect(tester.takeException(), isNull);
@@ -925,21 +935,122 @@ void main() {
     expect(find.byType(ResourceForm), findsNothing);
   });
 
-  testWidgets('view toggle switches between table and grid',
+  testWidgets('the window opens in the grid view and remembers a switch to list',
       (WidgetTester tester) async {
-    await pumpApp(tester);
+    final FakeApi api = FakeApi();
+    AppSettings? saved;
+    await pumpApp(
+      tester,
+      api: api,
+      onSettingsChanged: (AppSettings next) async => saved = next,
+    );
 
-    expect(find.byType(ResourceTable), findsOneWidget);
-    expect(find.byType(ResourceGrid), findsNothing);
-
-    await tester.tap(find.byIcon(Icons.grid_view_outlined));
-    await tester.pumpAndSettle();
+    // Phase 37: grid is the default view.
     expect(find.byType(ResourceGrid), findsOneWidget);
     expect(find.byType(ResourceTable), findsNothing);
 
     await tester.tap(find.byIcon(Icons.view_list_outlined));
     await tester.pumpAndSettle();
     expect(find.byType(ResourceTable), findsOneWidget);
+    expect(saved?.viewLayout, 'list');
+
+    await tester.tap(find.byIcon(Icons.grid_view_outlined));
+    await tester.pumpAndSettle();
+    expect(find.byType(ResourceGrid), findsOneWidget);
+    expect(saved?.viewLayout, 'grid');
+  });
+
+  testWidgets('a saved list layout is restored on the next launch',
+      (WidgetTester tester) async {
+    await pumpApp(tester, viewLayout: 'list');
+    expect(find.byType(ResourceTable), findsOneWidget);
+    expect(find.byType(ResourceGrid), findsNothing);
+  });
+
+  testWidgets('grid cards preview the first entries of a folder',
+      (WidgetTester tester) async {
+    FsEntry folder(String name) => FsEntry(
+          name: name,
+          path: 'D:\\tmp\\$name',
+          kind: FsEntryKind.folder,
+        );
+    final FakeApi api = FakeApi(
+      children: <String, List<FsEntry>>{
+        r'D:\Workspace\resource-hub': <FsEntry>[
+          folder('src'),
+          folder('docs'),
+          folder('assets'),
+          folder('tests'),
+          folder('notes'),
+        ],
+        r'D:\Design\fonts': <FsEntry>[],
+      },
+    );
+    await pumpApp(tester, api: api);
+    await tester.tap(find.byIcon(Icons.grid_view_outlined));
+    await tester.pumpAndSettle();
+
+    expect(api.listChildrenCalls, 2);
+    // The fake sorts folders first by name: assets, docs, notes come first;
+    // src and tests are only counted, not shown.
+    expect(find.text('assets'), findsOneWidget);
+    expect(find.text('docs'), findsOneWidget);
+    expect(find.text('notes'), findsOneWidget);
+    expect(find.text('src'), findsNothing);
+    expect(find.text('tests'), findsNothing);
+    expect(find.text('…共 5 项'), findsOneWidget);
+    // The other folder is empty.
+    expect(find.text('空文件夹'), findsOneWidget);
+    // Only the two folder cards asked for a listing, never the file card.
+    expect(api.listChildrenCalls, 2);
+  });
+
+  testWidgets('hovering a resource card reveals note, usage and quick actions',
+      (WidgetTester tester) async {
+    final FakeApi api = FakeApi(
+      folders: <ResourceItem>[
+        ResourceItem(
+          id: 'f1',
+          name: '项目主目录',
+          path: r'D:\Workspace\resource-hub',
+          kind: ResourceKind.folder,
+          category: '开发',
+          note: '考研复习资料与真题',
+          openCount: 3,
+          lastOpenedAt: DateTime.now().subtract(const Duration(days: 2)),
+          createdAt: DateTime(2026, 4, 21, 9, 0),
+        ),
+      ],
+    );
+    await pumpApp(tester, api: api);
+    await tester.tap(find.byIcon(Icons.grid_view_outlined));
+    await tester.pumpAndSettle();
+
+    // Hidden while the pointer is elsewhere.
+    expect(find.byKey(const ValueKey<String>('card-open-f1')), findsNothing);
+    expect(find.textContaining('考研复习资料与真题'), findsNothing);
+
+    final TestGesture mouse =
+        await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.text('项目主目录')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey<String>('card-open-f1')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('card-edit-f1')), findsOneWidget);
+
+    // The note and the usage line appear in the hover tooltip.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.textContaining('考研复习资料与真题'), findsOneWidget);
+    expect(find.textContaining('已打开 3 次'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey<String>('card-open-f1')));
+    await tester.pumpAndSettle();
+    expect(api.openCalls, 1);
+    expect(api.lastOpenedId, 'f1');
   });
 
   testWidgets('submitting the form adds a row through the api',
@@ -1187,7 +1298,7 @@ void main() {
         ),
       ],
     );
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
 
     final double plainRow = tester.getTopLeft(find.text('预算表 2026')).dy;
     final double favouriteRow = tester.getTopLeft(find.text('项目主目录')).dy;
@@ -1201,7 +1312,7 @@ void main() {
   testWidgets('dragging a list row saves the order and can be undone',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     expect(folderIds(api), <String>['f1', 'f2', 'f3']);
 
     await dragReorderGrip(
@@ -1364,7 +1475,7 @@ void main() {
   testWidgets('a rejected reorder restores the previous order',
       (WidgetTester tester) async {
     final FakeApi api = _RejectingReorderApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
 
     await dragReorderGrip(
       tester,
@@ -1380,7 +1491,7 @@ void main() {
   testWidgets('clicking a folder row opens the details mind map',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
 
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
@@ -1400,7 +1511,7 @@ void main() {
   testWidgets('expanding a mind map node loads exactly one more level',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1428,7 +1539,7 @@ void main() {
   testWidgets('dragging the empty map canvas pans the view',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1456,7 +1567,7 @@ void main() {
   testWidgets('dragging a map node card pans the view instead of opening it',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1474,7 +1585,7 @@ void main() {
   testWidgets('double-clicking a mind map node opens it through the shell api',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1491,7 +1602,7 @@ void main() {
   testWidgets('a mind map node can be added as a resource from its context menu',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1509,7 +1620,7 @@ void main() {
   testWidgets('zoom buttons change the mind map scale',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1525,7 +1636,7 @@ void main() {
 
   testWidgets('Escape closes the details panel', (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
     expect(find.byType(ResourceDetailPanel), findsOneWidget);
@@ -1538,7 +1649,7 @@ void main() {
   testWidgets('clicking a blank area closes the details panel',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
     expect(find.byType(ResourceDetailPanel), findsOneWidget);
@@ -1553,7 +1664,7 @@ void main() {
   testWidgets('clicking inside the details panel keeps it open',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
     await tester.tap(find.text('项目主目录'));
     await tester.pumpAndSettle();
 
@@ -1619,7 +1730,7 @@ void main() {
   testWidgets('quick folder tree expands lazily and search filters it',
       (WidgetTester tester) async {
     final FakeApi api = FakeApi();
-    await pumpApp(tester, api: api);
+    await pumpApp(tester, api: api, viewLayout: 'list');
 
     // One hotkey: the first press opens the sites tree, the second switches.
     api.emitHotkey('quick');

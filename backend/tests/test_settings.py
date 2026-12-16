@@ -15,6 +15,7 @@ from resource_hub_core.settings import (
     DEFAULT_LANGUAGE,
     DEFAULT_QUICK_PANEL_HOTKEY_ID,
     QUICK_PANEL_ORDERS,
+    VIEW_LAYOUTS,
     DELETE_MODES,
     Settings,
     SettingsStore,
@@ -237,6 +238,30 @@ class SettingsNormalizeTests(unittest.TestCase):
             ).quick_panel_order,
             "frequent",
         )
+
+    def test_view_layout_defaults_to_grid_and_round_trips(self) -> None:
+        # Phase 37: the main window opens as a grid, and a switch to the list
+        # view is remembered for the next launch.
+        self.assertEqual(Settings().view_layout, "grid")
+        self.assertEqual(Settings().to_json()["viewLayout"], "grid")
+        self.assertEqual(VIEW_LAYOUTS, ("list", "grid"))
+
+        for value in VIEW_LAYOUTS:
+            with self.subTest(value=value):
+                payload = Settings(view_layout=value).to_json()
+                self.assertEqual(payload["viewLayout"], value)
+                self.assertEqual(
+                    Settings.normalize(payload),
+                    Settings(view_layout=value),
+                )
+
+        # Older files have no key at all → grid.
+        self.assertEqual(Settings.normalize({}).view_layout, "grid")
+        # Junk falls back to the default instead of raising.
+        for value in (None, "tiles", 1, True, [], {}):
+            with self.subTest(value=value):
+                settings = Settings.normalize({"viewLayout": value})
+                self.assertEqual(settings.view_layout, "grid")
 
     def test_non_bool_flags_are_ignored(self) -> None:
         settings = Settings.normalize(

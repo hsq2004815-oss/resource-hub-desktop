@@ -13,13 +13,16 @@
 library;
 
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../data/backend_models.dart';
 import '../design/app_theme.dart';
 import '../design/app_tokens.dart';
+import '../l10n/app_strings_ext.dart';
 import '../l10n/strings_scope.dart';
 import '../models/resource_item.dart';
 import '../util/formatters.dart';
@@ -43,6 +46,7 @@ class ResourceGrid extends StatefulWidget {
     required this.onMoveItem,
     this.onPreview,
     this.emptyState,
+    this.loadChildren,
   });
 
   final List<ResourceItem> items;
@@ -59,6 +63,10 @@ class ResourceGrid extends StatefulWidget {
   final ValueChanged<ResourceItem>? onPreview;
   final Widget? emptyState;
 
+  /// Phase 36: lists a folder's first entries for the card preview. Null (or
+  /// a failed / missing path) simply leaves the preview row out.
+  final Future<FsListing> Function(String path)? loadChildren;
+
   @override
   State<ResourceGrid> createState() => _ResourceGridState();
 }
@@ -72,6 +80,12 @@ class _ResourceGridState extends State<ResourceGrid> {
   /// update so the cards below animate to their new slots while the pointer
   /// still moves (the list view gets the same feel from ReorderableListView).
   List<ResourceItem> _displayItems = <ResourceItem>[];
+
+  /// Phase 36: folder previews, keyed by path. Loaded once per path and kept
+  /// for the lifetime of this view so scrolling / rebuilding stays cheap.
+  final Map<String, FsListing> _previews = <String, FsListing>{};
+  final Set<String> _previewPending = <String>{};
+  final Set<String> _previewFailed = <String>{};
 
   String? _draggingId;
   Offset? _lastPointer;
@@ -237,8 +251,36 @@ class _ResourceGridState extends State<ResourceGrid> {
     _autoScrollStep = 0;
   }
 
+  /// Fetches a folder's first entries once; a failed read (missing path, no
+  /// permission) is remembered so a rebuilt card does not retry forever.
+  void _ensurePreview(ResourceItem item) {
+    final Future<FsListing> Function(String path)? load = widget.loadChildren;
+    if (load == null || item.kind != ResourceKind.folder) {
+      return;
+    }
+    final String path = item.path;
+    if (_previews.containsKey(path) ||
+        _previewFailed.contains(path) ||
+        !_previewPending.add(path)) {
+      return;
+    }
+    unawaited(
+      load(path).then((FsListing listing) {
+        _previewPending.remove(path);
+        if (!mounted) {
+          return;
+        }
+        setState(() => _previews[path] = listing);
+      }).catchError((Object _) {
+        _previewPending.remove(path);
+        _previewFailed.add(path);
+      }),
+    );
+  }
+
   // -- build ---------------------------------------------------------------
   Widget _buildCard(ResourceItem item) {
+    _ensurePreview(item);
     final bool dragged = item.id == _draggingId;
     final Widget card = _ResourceCard(
       key: _keyFor(item),
@@ -249,6 +291,7 @@ class _ResourceGridState extends State<ResourceGrid> {
       reorderEnabled: widget.reorderEnabled,
       onSelected: () => widget.onSelected(item),
       onPreview: widget.onPreview,
+      preview: _previews[item.path],
       onDragStarted: () => _handleDragStarted(item),
       onDragUpdate: _handleDragUpdate,
       onDragEnd: _handleDragEnd,
@@ -339,6 +382,7 @@ class _ResourceCard extends StatefulWidget {
     required this.reorderEnabled,
     required this.onSelected,
     this.onPreview,
+    this.preview,
     required this.onDragStarted,
     required this.onDragUpdate,
     required this.onDragEnd,
@@ -351,6 +395,9 @@ class _ResourceCard extends StatefulWidget {
   final bool reorderEnabled;
   final VoidCallback onSelected;
   final ValueChanged<ResourceItem>? onPreview;
+
+  /// Phase 36: the folder's first entries, once loaded.
+  final FsListing? preview;
   final VoidCallback onDragStarted;
   final ValueChanged<Offset> onDragUpdate;
   final VoidCallback onDragEnd;
@@ -428,6 +475,120 @@ class _ResourceCardState extends State<_ResourceCard> {
     );
   }
 
+  /// Phase 36: hover-only details — the hand-written note and how often / how
+  /// recently this path was opened.
+  String _hoverInfo(ResourceItem item, AppStrings t) {
+    final List<String> lines = <String>[];
+    final String note = item.note.trim();
+    if (note.isNotEmpty) {
+      lines.add(note);
+    }
+    if (item.openCount > 0) {
+      final String opened = t.tx('card_opened_times', <Object?>[item.openCount]);
+      final String when = _formatOpenedAt(item.lastOpenedAt, t);
+      lines.add(when.isEmpty ? opened : '$opened · $when');
+    }
+    return lines.join('\n');
+  }
+
+  bool get _hasQuickActions =>
+      widget.actions.onOpen != null ||
+      widget.actions.onReveal != null ||
+      widget.actions.onEdit != null;
+
+  /// Phase 36: the bottom-right corner swaps the date for quick actions while
+  /// the pointer is over the card.
+  Widget _buildQuickActions(AppStrings t) {
+    final ResourceTableActions actions = widget.actions;
+    final ResourceItem item = widget.item;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (actions.onOpen != null)
+          _CardActionButton(
+            key: ValueKey<String>('card-open-${item.id}'),
+            icon: Icons.open_in_new,
+            tooltip: t.t('open'),
+            onTap: () => actions.onOpen!(item),
+          ),
+        if (actions.onReveal != null)
+          _CardActionButton(
+            key: ValueKey<String>('card-reveal-${item.id}'),
+            icon: Icons.folder_open_outlined,
+            tooltip: t.t('open_location'),
+            onTap: () => actions.onReveal!(item),
+          ),
+        if (actions.onEdit != null)
+          _CardActionButton(
+            key: ValueKey<String>('card-edit-${item.id}'),
+            icon: Icons.edit_outlined,
+            tooltip: t.t('edit'),
+            onTap: () => actions.onEdit!(item),
+          ),
+      ],
+    );
+  }
+
+  /// Phase 36: what a folder holds — the first three names as small tags plus
+  /// the total. Files have no children, so they keep the row empty.
+  Widget _buildPreviewRow(BuildContext context, AppStrings t, bool selected) {
+    final ResourceItem item = widget.item;
+    final FsListing? listing = widget.preview;
+    if (item.kind != ResourceKind.folder || listing == null) {
+      return const SizedBox.shrink();
+    }
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final Color muted = selected
+        ? scheme.onPrimaryContainer.withValues(alpha: 0.72)
+        : scheme.onSurfaceVariant;
+    if (listing.total == 0) {
+      return Text(
+        t.tx('card_empty_folder'),
+        maxLines: 1,
+        style: TextStyle(fontSize: 11, color: muted),
+      );
+    }
+    final List<FsEntry> shown = listing.entries.take(3).toList(growable: false);
+    final Color chipBackground = selected
+        ? scheme.onPrimaryContainer.withValues(alpha: 0.10)
+        : scheme.surfaceContainerHigh;
+    final Color chipForeground = selected
+        ? scheme.onPrimaryContainer.withValues(alpha: 0.88)
+        : scheme.onSurfaceVariant;
+    final String total = listing.total > shown.length
+        ? '…${t.tx('card_total_items', <Object?>[listing.total])}'
+        : t.tx('card_total_items', <Object?>[listing.total]);
+    return Row(
+      children: <Widget>[
+        for (int i = 0; i < shown.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(width: 4),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: chipBackground,
+                borderRadius: BorderRadius.circular(AppRadius.xs),
+              ),
+              child: Text(
+                shown[i].name,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, color: chipForeground),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(width: 6),
+        Text(
+          total,
+          maxLines: 1,
+          style: TextStyle(fontSize: 11, color: muted),
+        ),
+      ],
+    );
+  }
+
   Widget _buildCard(BuildContext context, {required Widget grip}) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final AppSemanticColors semantic = context.semantic;
@@ -454,16 +615,18 @@ class _ResourceCardState extends State<_ResourceCard> {
       ResourceKind.file => (Icons.description_outlined, t.t('kind_file')),
     };
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Listener(
-        onPointerDown: (PointerDownEvent event) {
-          if (event.buttons == kPrimaryButton) {
-            widget.onSelected();
-          }
-        },
-        child: Material(
+    // Phase 36: the resources view gets richer cards; links keep the plain one.
+    final bool enrich = !widget.mode.isLinks;
+    final Color? accent = enrich
+        ? _categoryAccent(
+            item.category,
+            item.isUncategorized,
+            Theme.of(context).brightness,
+          )
+        : null;
+    final String hoverInfo = enrich ? _hoverInfo(item, t) : '';
+
+    final Widget material = Material(
           color: background,
           shape: RoundedRectangleBorder(
             borderRadius: AppRadius.mdAll,
@@ -479,14 +642,16 @@ class _ResourceCardState extends State<_ResourceCard> {
             onDoubleTap: () => widget.actions.onOpen?.call(item),
             onSecondaryTapDown: (TapDownDetails details) =>
                 _showContextMenu(context, details.globalPosition),
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
+            child: Stack(
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      grip,
+                      Row(
+                        children: <Widget>[
+                          grip,
                       const SizedBox(width: AppSpacing.xs),
                       Container(
                         width: 28,
@@ -494,6 +659,8 @@ class _ResourceCardState extends State<_ResourceCard> {
                         decoration: BoxDecoration(
                           color: selected
                               ? scheme.onPrimaryContainer.withValues(alpha: 0.1)
+                              : accent != null
+                              ? accent.withValues(alpha: 0.14)
                               : scheme.surfaceContainerHigh,
                           borderRadius: BorderRadius.circular(AppRadius.xs),
                         ),
@@ -501,7 +668,7 @@ class _ResourceCardState extends State<_ResourceCard> {
                           item: item,
                           fallback: kindIcon,
                           size: 18,
-                          color: muted,
+                          color: selected ? muted : (accent ?? muted),
                         ),
                       ),
                       const SizedBox(width: AppSpacing.sm),
@@ -552,45 +719,180 @@ class _ResourceCardState extends State<_ResourceCard> {
                       color: missing ? semantic.danger : muted,
                     ),
                   ),
+                  if (enrich) ...<Widget>[
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 18,
+                      child: _buildPreviewRow(context, t, selected),
+                    ),
+                  ],
                   const Spacer(),
                   Row(
                     children: <Widget>[
-                      Icon(kindIcon, size: 12, color: muted),
-                      const SizedBox(width: 4),
-                      Text(
-                        kindLabel,
-                        style: TextStyle(fontSize: 11, color: muted),
-                      ),
-                      if (!item.isUncategorized) ...<Widget>[
-                        const SizedBox(width: AppSpacing.sm),
-                        StatusPill(
-                          label: item.category,
-                          foreground: selected
-                              ? scheme.onPrimaryContainer
-                              : scheme.onSurfaceVariant,
-                          background: selected
-                              ? scheme.onPrimaryContainer
-                                  .withValues(alpha: 0.12)
-                              : scheme.surfaceContainerHigh,
-                        ),
-                      ],
-                      const Spacer(),
-                      Text(
-                        formatAddedAt(item.createdAt),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: muted,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
+                      // The left group gives way on narrow cards (a 255px inner
+                      // width at the minimum window size): the label and the
+                      // category pill ellipsize instead of overflowing.
+                      Expanded(
+                        child: Row(
+                          children: <Widget>[
+                            Icon(kindIcon, size: 12, color: muted),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                kindLabel,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, color: muted),
+                              ),
+                            ),
+                            if (!item.isUncategorized) ...<Widget>[
+                              const SizedBox(width: AppSpacing.sm),
+                              Flexible(
+                                child: StatusPill(
+                                  label: item.category,
+                                  foreground: selected
+                                      ? scheme.onPrimaryContainer
+                                      : scheme.onSurfaceVariant,
+                                  background: selected
+                                      ? scheme.onPrimaryContainer
+                                          .withValues(alpha: 0.12)
+                                      : scheme.surfaceContainerHigh,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
+                      const SizedBox(width: AppSpacing.xs),
+                      if (enrich && _hovered && _hasQuickActions)
+                        _buildQuickActions(t)
+                      else
+                        Text(
+                          formatAddedAt(item.createdAt),
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: muted,
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
                     ],
                   ),
-                ],
-              ),
+                    ],
+                  ),
+                ),
+                if (accent != null)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: 3,
+                    child: IgnorePointer(
+                      child: ColoredBox(color: accent),
+                    ),
+                  ),
+              ],
             ),
           ),
+      );
+
+    Widget card = material;
+    if (hoverInfo.isNotEmpty) {
+      card = Tooltip(
+        message: hoverInfo,
+        waitDuration: const Duration(milliseconds: 400),
+        child: card,
+      );
+    }
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Listener(
+        onPointerDown: (PointerDownEvent event) {
+          if (event.buttons == kPrimaryButton) {
+            widget.onSelected();
+          }
+        },
+        child: card,
+      ),
+    );
+  }
+}
+
+/// Phase 36: a stable accent colour per category so cards can be told apart at
+/// a glance. Same category → same hue; uncategorised gets none. FNV-1a over
+/// the UTF-8 bytes spreads the hues over the full circle (a small fixed
+/// palette made unrelated categories collide, e.g. 学习 and 工具).
+Color? _categoryAccent(
+  String category,
+  bool uncategorized,
+  Brightness brightness,
+) {
+  if (uncategorized || category.isEmpty) {
+    return null;
+  }
+  int hash = 0x811c9dc5;
+  for (final int byte in utf8.encode(category)) {
+    hash ^= byte;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  final double hue = (hash % 360).toDouble();
+  final double saturation = brightness == Brightness.dark ? 0.56 : 0.6;
+  final double lightness = brightness == Brightness.dark ? 0.68 : 0.44;
+  return HSLColor.fromAHSL(1, hue, saturation, lightness).toColor();
+}
+
+/// Phase 36: how long ago something was opened, in the UI language.
+String _formatOpenedAt(DateTime? value, AppStrings t) {
+  if (value == null) {
+    return '';
+  }
+  final Duration diff = DateTime.now().difference(value.toLocal());
+  if (diff.isNegative || diff.inMinutes < 1) {
+    return t.tx('time_just_now');
+  }
+  if (diff.inHours < 1) {
+    return t.tx('time_minutes_ago', <Object?>[diff.inMinutes]);
+  }
+  if (diff.inDays < 1) {
+    return t.tx('time_hours_ago', <Object?>[diff.inHours]);
+  }
+  if (diff.inDays < 30) {
+    return t.tx('time_days_ago', <Object?>[diff.inDays]);
+  }
+  if (diff.inDays < 365) {
+    return t.tx('time_months_ago', <Object?>[diff.inDays ~/ 30]);
+  }
+  return t.tx('time_years_ago', <Object?>[diff.inDays ~/ 365]);
+}
+
+/// Phase 36: one of the small icon buttons that appear on a hovered card.
+class _CardActionButton extends StatelessWidget {
+  const _CardActionButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.xs),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Icon(icon, size: 14, color: scheme.onSurfaceVariant),
         ),
       ),
     );

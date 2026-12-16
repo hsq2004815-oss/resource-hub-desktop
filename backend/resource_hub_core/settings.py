@@ -26,6 +26,9 @@ SUPPORTED_LANGUAGES = frozenset({"zh", "en"})
 #: Phase 33: quick panel ordering modes.
 QUICK_PANEL_ORDERS = ("manual", "grouped", "frequent")
 
+#: Phase 37: main window layout. Grid is the default; the last choice is kept.
+VIEW_LAYOUTS = ("list", "grid")
+
 #: Phase 22: DeepSeek-compatible AI category suggestions (opt-in, off by default).
 DEFAULT_AI_BASE_URL = "https://api.deepseek.com"
 DEFAULT_AI_MODEL = "deepseek-chat"
@@ -78,6 +81,8 @@ class Settings:
     #: order the main window shows, so dragging in the HUD reorders both);
     #: grouped = under category headers; frequent = ranked by usage.
     quick_panel_order: str = "manual"
+    #: Phase 37: main window layout: "grid" (default) or "list".
+    view_layout: str = "grid"
     #: Mouse side buttons (XBUTTON1/2) open the quick panels. Off by default:
     #: the hook swallows the back/forward buttons system-wide.
     mouse_side_buttons_enabled: bool = False
@@ -100,6 +105,7 @@ class Settings:
             "globalHotkeyId": self.global_hotkey_id,
             "quickPanelHotkeyId": self.quick_panel_hotkey_id,
             "quickPanelOrder": self.quick_panel_order,
+            "viewLayout": self.view_layout,
             "mouseSideButtonsEnabled": self.mouse_side_buttons_enabled,
             "launchAtStartup": self.launch_at_startup,
             "bookmarkSyncEnabled": self.bookmark_sync_enabled,
@@ -178,6 +184,10 @@ class Settings:
                     settings,
                     quick_panel_order="grouped" if legacy_grouped else "manual",
                 )
+
+        view_layout = raw.get("viewLayout")
+        if isinstance(view_layout, str) and view_layout.strip() in VIEW_LAYOUTS:
+            settings = replace(settings, view_layout=view_layout.strip())
 
         # Phase 22. The API key is deliberately *not* a settings field: a key in
         # settings.json would be plaintext, so it lives in AiKeyStore instead.

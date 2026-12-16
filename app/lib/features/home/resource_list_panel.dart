@@ -10,6 +10,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../../data/backend_models.dart';
 import '../../design/app_theme.dart';
 import '../../design/app_tokens.dart';
 import '../../l10n/app_strings_ext.dart';
@@ -60,6 +61,7 @@ class ResourceListPanel extends StatelessWidget {
     required this.onBackfillNotes,
     required this.onOpenSettings,
     this.detailsPanel,
+    this.loadChildren,
   });
 
   final ViewMode mode;
@@ -118,6 +120,9 @@ class ResourceListPanel extends StatelessWidget {
   /// Right-hand details panel, floated over the list content so the workspace
   /// header/toolbar above stays clickable.
   final Widget? detailsPanel;
+
+  /// Phase 36: folder previews for the grid cards.
+  final Future<FsListing> Function(String path)? loadChildren;
 
   bool get _hasSelection => selectedId != null;
 
@@ -424,6 +429,7 @@ class ResourceListPanel extends StatelessWidget {
                           reorderEnabled: reorderEnabled,
                           onMoveItem: onMoveItem,
                           emptyState: emptyState,
+                          loadChildren: loadChildren,
                         )
                       : ResourceTable(
                           items: items,

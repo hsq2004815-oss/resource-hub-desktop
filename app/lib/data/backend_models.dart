@@ -206,6 +206,7 @@ class AppSettings {
     this.globalHotkeyId = kDefaultGlobalHotkey,
     this.quickPanelHotkeyId = kDefaultQuickPanelHotkey,
     this.quickPanelOrder = QuickPanelOrder.manual,
+    this.viewLayout = 'grid',
     this.mouseSideButtonsEnabled = false,
     this.bookmarkSyncEnabled = kDefaultBookmarkSyncEnabled,
     this.bookmarkCustomDir = kDefaultBookmarkCustomDir,
@@ -228,6 +229,10 @@ class AppSettings {
   /// Quick panel row order (Phase 33): manual = flat in the stored order,
   /// grouped = under category headers, frequent = ranked by usage.
   final QuickPanelOrder quickPanelOrder;
+
+  /// Phase 37: main window layout — 'grid' (default) or 'list'. Remembered
+  /// across launches.
+  final String viewLayout;
 
   /// Opt-in: XBUTTON1 ("back") opens the web links HUD and XBUTTON2
   /// ("forward") the folders HUD. The hook swallows both buttons.
@@ -260,6 +265,7 @@ class AppSettings {
     String? globalHotkeyId,
     String? quickPanelHotkeyId,
     QuickPanelOrder? quickPanelOrder,
+    String? viewLayout,
     bool? mouseSideButtonsEnabled,
     bool? bookmarkSyncEnabled,
     String? bookmarkCustomDir,
@@ -276,6 +282,7 @@ class AppSettings {
       globalHotkeyId: globalHotkeyId ?? this.globalHotkeyId,
       quickPanelHotkeyId: quickPanelHotkeyId ?? this.quickPanelHotkeyId,
       quickPanelOrder: quickPanelOrder ?? this.quickPanelOrder,
+      viewLayout: viewLayout ?? this.viewLayout,
       mouseSideButtonsEnabled:
           mouseSideButtonsEnabled ?? this.mouseSideButtonsEnabled,
       bookmarkSyncEnabled: bookmarkSyncEnabled ?? this.bookmarkSyncEnabled,
@@ -296,6 +303,7 @@ class AppSettings {
         'globalHotkeyId': globalHotkeyId,
         'quickPanelHotkeyId': quickPanelHotkeyId,
         'quickPanelOrder': quickPanelOrder.code,
+        'viewLayout': viewLayout,
         'mouseSideButtonsEnabled': mouseSideButtonsEnabled,
         'bookmarkSyncEnabled': bookmarkSyncEnabled,
         'bookmarkCustomDir': bookmarkCustomDir,
@@ -317,6 +325,7 @@ class AppSettings {
       quickPanelOrder: QuickPanelOrder.fromCode(
         json['quickPanelOrder'] as String?,
       ),
+      viewLayout: json['viewLayout'] as String? ?? 'grid',
       mouseSideButtonsEnabled:
           json['mouseSideButtonsEnabled'] as bool? ?? false,
       bookmarkSyncEnabled: json['bookmarkSyncEnabled'] as bool? ??
