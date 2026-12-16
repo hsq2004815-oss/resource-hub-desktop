@@ -82,7 +82,10 @@ searchable list and one hotkey away.
 - Every website shows its own favicon: fetched once, cached next to the executable, used in the list,
   grid, quick panel and details panel. Sites without an icon keep the generic glyph.
 - Search by name, path, type, category or note; filter by category.
-- Favorites pinned to the top; drag rows or cards to arrange the order, with a 5-second undo.
+- Favorites are marked with a star (the manual order is kept); drag rows or cards to arrange the order, with a 5-second undo.
+- Resource cards: a colour accent per category, a folder preview (first three entries and the
+  total), and on hover the note, open count, last-opened time and quick open / reveal / edit
+  actions. The main window opens as a grid and remembers the view you picked.
 - List and grid views; drag files or folders from Explorer onto the window to add them.
 - Import / export JSON backups (compatible with the legacy Python version).
 
